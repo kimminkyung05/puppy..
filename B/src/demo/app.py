@@ -40,9 +40,9 @@ NOTICE = """
 - 사진 둘레의 고리는 상위 7품종과 '기타'의 실제 비율입니다 (마우스를 올리면 숫자가 보입니다).
 - 가계도들은 같은 사진 · 같은 특징(DINOv2 CLS)에 **풀이 방식만 다르게** 적용한 결과입니다.
   - **A 분류기**: 순종 사진으로 학습한 선형 분류기의 확률. 온도 보정 전이라 한 품종에 몰리기 쉽습니다.
-  - **B 평균점 섞기**: 품종 평균 특징들을 섞어 사진 특징을 다시 만드는 비율(FCLS). 학습 없음.
+  - **B 평균점 섞기**: 품종별 평균 특징을 섞어 사진 특징에 가장 가깝게 만드는 비율. 따로 학습하지 않습니다.
   - **C 섞기 학습**: 순종 특징을 섞어 만든 가짜 믹스로, 섞인 비율을 맞히도록 학습한 선형 모델의 출력.
-- 설정(DINOv2 · CLS)은 믹스견 dev 20마리 결과로 고른 데모용 선택입니다. 성능 보증이 아닙니다.
+- 설정(DINOv2 · CLS)은 검증용 믹스견 20마리 결과로 고른 데모용 선택입니다. 성능 보증이 아닙니다.
 - 개가 사진에 꽉 차게 나온 사진을 쓰세요. 학습 사진은 개 몸통 박스로 자른 사진입니다.
 - 올린 사진은 결과 계산에만 쓰고 따로 저장하지 않습니다. 서버의 임시 파일은 1시간 안에 지워집니다.
 """
@@ -330,15 +330,16 @@ class Demo:
         pb, err = predict_b(x, self.P, self.delta)
         probs = [predict_a(x, self.a), pb] + ([predict_c(x, self.c)] if self.c else [])
         hold = err > self.hold_thr
-        reason = (f"재구성 오차 {err:.3f} > 기준 {self.hold_thr:.3f} (dev q{int(self.hold_level * 100)}). "
-                  "학습한 개 사진과 많이 달라 비율을 믿기 어렵습니다.")
+        reason = ("학습한 개 사진과 많이 달라 비율을 믿기 어렵습니다 "
+                  f"(차이 {err:.3f}, 기준 {self.hold_thr:.3f}).")
         photo = photo_data_uri(img)
         trees = [tree_html(name, None if hold else to_slots(p, self.classes), reason,
                            parts=top_parts(p, self.classes), photo=photo, uid=f"m{k}")
                  for k, (name, p) in enumerate(zip(self.methods, probs))]
         tables = [top_table(p, self.classes) for p in probs]
-        status = (f"B 재구성 오차 {err:.3f} (판단 보류 기준 {self.hold_thr:.3f}) → "
-                  + ("**판단 보류** (아래 표는 참고용)" if hold else "판단함"))
+        status = (f"학습한 개 사진과의 차이 {err:.3f} (기준 {self.hold_thr:.3f}) → "
+                  + ("**판단 보류**: 비율을 믿기 어려워 가계도를 비웠습니다 (아래 표는 참고용)" if hold
+                     else "기준 안이라 결과를 보여 드립니다"))
         return trees + tables + [status]
 
 
@@ -361,7 +362,7 @@ def build_ui(demo: Demo, deco: list[str] | None = None):
 
     m = demo.meta
     setting = (f"설정: {m['backbone']} · {m['pool'].upper()} · 평균점 재료 {m['n_train_images']:,}장 "
-               f"({m['n_classes']}품종) · 판단 보류 기준은 dev {m['n_dev_dogs']}마리 {m['n_dev_images']}장으로 정함")
+               f"({m['n_classes']}품종) · 판단 보류 기준은 검증용 믹스견 {m['n_dev_dogs']}마리 {m['n_dev_images']}장으로 정함")
     if m.get("check_only"):
         setting = "⚠️ **점검용 평균점**(학습셋 일부)이라 결과에 뜻이 없습니다. " + setting
 
@@ -382,10 +383,14 @@ def build_ui(demo: Demo, deco: list[str] | None = None):
                     trees.append(gr.HTML())
                     tables.append(gr.Dataframe(headers=["품종", "비율"], label=f"{name[0]} 상위 5",
                                                interactive=False))
-        with gr.Accordion("이렇게 판단했어요 (RQ2)", open=False):
-            gr.Markdown("어떤 시각 단서(영역 · 질감 · 색)에 기대어 판단하는지는 사진 한 장이 아니라 "
-                        "평가셋 전체에 흑백 · 흐림 · 얼굴/몸통만 남기기 변형을 적용해 분석했습니다. "
-                        "결과는 보고서의 RQ2 절을 참고해 주세요.")
+        with gr.Accordion("무엇을 보고 판단할까요?", open=False):
+            gr.Markdown("사진 한 장이 아니라 평가셋 사진 전체에 머리만 · 몸통만 남기기, 흐리게 하기, "
+                        "흑백으로 바꾸기를 적용해 비교했습니다.\n\n"
+                        "- 강하게 흐리게 하면 점수가 같은 정도로 훼손한 비교 사진보다 더 떨어졌습니다.\n"
+                        "- 머리만 남겨도 점수가 크게 줄지 않았습니다.\n"
+                        "- 흑백으로 바꾼 영향은 보이지 않았습니다.\n\n"
+                        "다만 원래 사진의 점수부터 '사진을 보지 않고 찍는 기준'과 비슷했기 때문에, "
+                        "이 결과는 확정된 결론이 아니라 관찰입니다.")
         gr.Markdown(NOTICE)
         outs = trees + tables + [status]
         btn.click(demo.run, inputs=img, outputs=outs)
